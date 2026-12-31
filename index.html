@@ -705,6 +705,7 @@
   .lp-b:focus-visible { outline: 2px solid var(--loop); outline-offset: 2px; }
   .lp-more label { display: flex; align-items: center; gap: .4rem; font-size: .85rem; color: var(--muted); }
   .lp-more input[type=range] { width: 7rem; }
+  .lp-more select { font: inherit; font-size: .85rem; padding: .2rem .35rem; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; }
   .blk.lpin::before { content: ""; position: absolute; left: -1.15rem; top: -.3rem; bottom: -1.75rem; width: 5px; border-radius: 3px; background: var(--loop); }
   .blk.lpin.lplast::before { bottom: -.3rem; }
   body.looping .blk:not(.lpin) { opacity: .16; }
@@ -1152,6 +1153,7 @@
         <button type="button" class="lp-b" id="lpAdd3">Add next 3 lines</button>
         <button type="button" class="lp-b" id="lpPickNew">Pick a new chunk</button>
         <button type="button" class="lp-b" id="lpReset" title="Show all the words again and build up from pass 1">Start this chunk over</button>
+        <label title="How long Loop waits while you think, before it moves on or gives you the words">Think time <select id="lpThink"><option value="1">Normal</option><option value="2">Longer</option><option value="3.5">Longest</option><option value="wait">Wait for me</option></select></label>
         <label>Pause between passes <input type="range" id="lpPause" min="0.5" max="6" step="0.5" value="2"><span id="lpPauseVal">2s</span></label>
         <label>Partner voice speed <input type="range" id="lpRate" min="0.7" max="1.5" step="0.05" value="1"><span id="lpRateVal">normal</span></label>
       </div>
@@ -2986,8 +2988,11 @@
   /* ================= loop a chunk: pick a few lines, repeat them until they stick, then add the next line ================= */
   // Each of your lines in the chunk has its own hint level: 0 = words showing, 1 = first letters, 2 = hidden. A pass you get
   // right moves a line one step on; two right in a row with the line hidden and it counts as learned. A miss repeats just that line.
-  var lp = { on: false, sel: false, ba: -1, bb: -1, a: -1, b: -1, pick: -1, dragK: -1, dragged: false, pass: 0, miss: {}, hadTb: {}, wait: false, timer: 0, snap: null, data: null, key: "", pauseMs: 2000, offered: "" };
+  var lp = { on: false, sel: false, ba: -1, bb: -1, a: -1, b: -1, pick: -1, dragK: -1, dragged: false, pass: 0, miss: {}, hadTb: {}, wait: false, timer: 0, snap: null, data: null, key: "", pauseMs: 2000, think: "1", offered: "" };
   try { var lpp0 = +localStorage.getItem("sides.looppause"); if (lpp0 >= 500 && lpp0 <= 6000) lp.pauseMs = lpp0; } catch (e) {}
+  // Think time: how patient Loop is while you search for a word. "1" normal, "2" longer, "3.5" longest, "wait" never feeds you the line.
+  try { var lpt0 = localStorage.getItem("sides.loopthink"); if (lpt0 === "2" || lpt0 === "3.5" || lpt0 === "wait") lp.think = lpt0; } catch (e) {}
+  function lpFactor() { return lp.on ? parseFloat(lp.think) || 3.5 : 1; }
   function lpLoad() {
     var k = "sides.loop." + hashStr(state.raw || "");
     if (lp.key === k && lp.data) return lp.data;
@@ -3048,7 +3053,7 @@
     $("lpWhat").textContent = "Loop: " + lpRangeText(lp.a, lp.b);
     $("lpInfo").textContent = "Pass " + (lp.pass + 1) + " · " + lpLevelText() + (lp.pass ? "" : state.listening ? " · the mic checks you" : " · tap Got it or Missed it after your line");
     $("lpPause").value = lp.pauseMs / 1000; $("lpPauseVal").textContent = (lp.pauseMs / 1000) + "s";
-    $("lpRate").value = $("optRate").value; lpRateText();
+    $("lpThink").value = lp.think; $("lpRate").value = $("optRate").value; lpRateText();
     lpBtns(); lpH();
   }
   function lpH() { try { $("lpBar").parentNode.style.setProperty("--lph", $("lpBar").offsetHeight + "px"); } catch (e) {} }
@@ -3229,6 +3234,7 @@
   $("lpPickNew").addEventListener("click", function () { lpSelBegin(false); });
   $("lpReset").addEventListener("click", function () { lpMineKs(lp.a, lp.b).forEach(function (k) { var st = lpLine(state.order[k]); st.lv = 0; st.ok = 0; }); lp.pass = 0; lp.miss = {}; $("lpMore").hidden = true; lpSave(); lpAgain(); });
   $("lpMoreBtn").addEventListener("click", function () { var o = $("lpMore").hidden; $("lpMore").hidden = !o; this.setAttribute("aria-expanded", o ? "true" : "false"); lpH(); });
+  $("lpThink").addEventListener("change", function () { lp.think = this.value; try { localStorage.setItem("sides.loopthink", lp.think); } catch (e) {} });
   $("lpPause").addEventListener("input", function () { lp.pauseMs = Math.round(parseFloat(this.value) * 1000) || 2000; $("lpPauseVal").textContent = (lp.pauseMs / 1000) + "s"; try { localStorage.setItem("sides.looppause", String(lp.pauseMs)); } catch (e) {} });
   $("lpRate").addEventListener("input", function () { $("optRate").value = this.value; $("optRate").dispatchEvent(new Event("input")); lpRateText(); });
   // With a mouse: press on the first line, drag to the last, let go.
@@ -4395,10 +4401,10 @@
     // Gone quiet in the middle of your line (or never started it): like a partner, feed you the next words. If what you
     // said was off, the next words come from where you last got it right, so that is the correction too.
     if (hot || speaking) stallSince = 0;
-    else if (coachOK() && !state.busy && !asrBusy && cueIndex() === state.pos) {
+    else if (coachOK() && !(lp.on && lp.think === "wait") && !state.busy && !asrBusy && cueIndex() === state.pos) {
       if (stallK !== state.pos) { stallK = state.pos; stallN = 0; }
       var quietFor = now - Math.max(lastLoud || 0, armedAt), heardN = heardWords().length;
-      if (stallN < 2 && quietFor > (heardN ? Math.max(3200, (parseInt($("optHang").value, 10) || 1800) + 1400) : 7500)) {
+      if (stallN < 2 && quietFor > lpFactor() * (heardN ? Math.max(3200, (parseInt($("optHang").value, 10) || 1800) + 1400) : 7500)) {
         stallN++;
         if (coachPrompt()) { coach.status = "<b>Here is your line.</b> Mic paused."; return; }
       }
@@ -4412,6 +4418,14 @@
       else if (frac >= 0.8) hang = Math.min(hang, 600);
       else if (frac >= 0.5) hang = Math.round(hang * 0.8);
       else if (frac < 0.3 && lineProg.n >= 6) hang = Math.round(hang * 1.5);
+    }
+    // Loop think time: give a mid-line pause more room. A line that is all but finished still moves on quickly.
+    if (lp.on) {
+      var known = lineProg && lineProg.k === cueIndex() ? lineProg.p / Math.max(1, lineProg.n) : null;
+      if (known === null || known < 0.92) {
+        if (lp.think === "wait" && known !== null) hang = known >= 0.8 ? 4000 : Infinity;
+        else hang *= lpFactor();
+      }
     }
 
     if (hot) {
